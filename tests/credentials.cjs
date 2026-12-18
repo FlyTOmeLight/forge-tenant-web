@@ -313,13 +313,52 @@ const base = process.env.CREDENTIALS_TEST_URL || "http://127.0.0.1:18483";
     await page
       .getByText("复制失败，请手动选择并复制密钥。", { exact: true })
       .waitFor();
-    await page.evaluate(() => {
-      window.dispatchEvent(
-        new PageTransitionEvent("pagehide", { persisted: true }),
-      );
-    });
+    const transition = (type) =>
+      page.evaluate((eventType) => {
+        window.dispatchEvent(
+          new PageTransitionEvent(eventType, { persisted: true }),
+        );
+      }, type);
+    await transition("pagehide");
     await dialog().waitFor({ state: "hidden" });
     assert.equal(await page.locator("#credential-token").count(), 0);
+
+    items.push({ ...items.at(-1), id: "external", name: "其他页面创建" });
+    await transition("pageshow");
+    await page
+      .getByRole("cell", { name: "其他页面创建", exact: true })
+      .waitFor({ timeout: 5000 });
+    assert.equal(await page.locator("#credential-token").count(), 0);
+
+    await startCreate("离页期间创建");
+    await submitCreate();
+    await transition("pagehide");
+    await dialog().waitFor({ state: "hidden" });
+    releasePost();
+    await page
+      .getByRole("cell", { name: "离页期间创建", exact: true })
+      .waitFor({ timeout: 5000 });
+    assert.equal(await dialog().count(), 0);
+    assert.equal(await page.locator("#credential-token").count(), 0);
+
+    const validName = "密".repeat(79) + "🔑";
+    await startCreate(validName);
+    assert.equal(
+      await page.getByLabel("名称", { exact: true }).inputValue(),
+      validName,
+    );
+    await submitCreate();
+    releasePost();
+    await page.getByLabel("完整密钥").waitFor();
+    await button("关闭").click();
+    await page.getByRole("cell", { name: validName, exact: true }).waitFor();
+
+    const postsBeforeInvalidName = posts;
+    await startCreate(validName + "字");
+    await button("创建密钥").click();
+    await dialog().getByText("名称须为 1–80 个字符", { exact: true }).waitFor();
+    assert.equal(posts, postsBeforeInvalidName);
+    await button("取消").click();
 
     await page.setViewportSize({ width: 390, height: 844 });
     assert.equal(
@@ -330,7 +369,7 @@ const base = process.env.CREDENTIALS_TEST_URL || "http://127.0.0.1:18483";
     );
     assert.deepEqual(errors, []);
     console.log(
-      "PASS credentials: session loading/retry, independent refresh, account navigation, cookie/CSRF, expiry, one-time display/copy/cleanup, metadata, revoke, failures, duplicate prevention, mobile layout (HTTP fixtures)",
+      "PASS credentials: session loading/retry, independent refresh, account navigation, cookie/CSRF, expiry, Unicode name limits, one-time display/copy/cleanup, pagehide and bfcache refresh, metadata, revoke, failures, duplicate prevention, mobile layout (HTTP fixtures)",
     );
   } finally {
     await browser.close();

@@ -16,7 +16,8 @@ const loading = ref(true),
   token = ref(""),
   copyNotice = ref("");
 let active = true,
-  generation = 0;
+  generation = 0,
+  loadGeneration = 0;
 const endpoint = "/api/v1/credentials";
 const date = (value: string) => new Date(value).toLocaleString("zh-CN");
 const status = (item: Credential) =>
@@ -27,15 +28,16 @@ const status = (item: Credential) =>
       : "有效";
 
 async function load() {
+  const ticket = ++loadGeneration;
   loading.value = true;
   loadError.value = "";
   try {
     const result = await api<{ items: Credential[] }>(endpoint);
-    if (active) items.value = result.items;
+    if (active && ticket === loadGeneration) items.value = result.items;
   } catch (e) {
-    if (active) loadError.value = message(e);
+    if (active && ticket === loadGeneration) loadError.value = message(e);
   } finally {
-    if (active) loading.value = false;
+    if (active && ticket === loadGeneration) loading.value = false;
   }
 }
 function openCreate() {
@@ -60,10 +62,12 @@ async function create() {
         expires_at: new Date(Date.now() + days.value * 86400000).toISOString(),
       }),
     });
-    if (!active || ticket !== generation) return;
-    creating.value = false;
-    token.value = issued.token;
-    copyNotice.value = "";
+    if (!active) return;
+    if (ticket === generation) {
+      creating.value = false;
+      token.value = issued.token;
+      copyNotice.value = "";
+    }
     await load();
   } finally {
     busy.value = false;
@@ -93,6 +97,9 @@ function leave() {
   creating.value = false;
   revoking.value = undefined;
 }
+function onPageShow(event: PageTransitionEvent) {
+  if (event.persisted) void load();
+}
 async function copyToken() {
   try {
     await navigator.clipboard.writeText(token.value);
@@ -109,12 +116,14 @@ watch(
 );
 onMounted(() => {
   window.addEventListener("pagehide", leave);
+  window.addEventListener("pageshow", onPageShow);
   void load();
 });
 onUnmounted(() => {
   active = false;
   leave();
   window.removeEventListener("pagehide", leave);
+  window.removeEventListener("pageshow", onPageShow);
 });
 </script>
 
@@ -190,7 +199,6 @@ onUnmounted(() => {
         v-model="name"
         name="name"
         required
-        maxlength="80"
         autocomplete="off"
         :disabled="busy"
       />
