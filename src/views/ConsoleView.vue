@@ -9,6 +9,7 @@ import CodingWorkspace from "./CodingWorkspace.vue";
 import PermissionDetails from "../components/PermissionDetails.vue";
 import TeamsPanel from "../components/TeamsPanel.vue";
 import RolesView from "./RolesView.vue";
+import CredentialsView from "./CredentialsView.vue";
 import { demo } from "../prototype";
 import { features } from "../runtime-config";
 const navs = [
@@ -25,6 +26,7 @@ const navs = [
 ];
 const platformPermissions = ref({ managePlatform: false });
 const platformMode = computed(() => view.value.startsWith("platform/"));
+const accountMode = computed(() => view.value === "account/credentials");
 const workspaceNavs = computed(() =>
   navs.slice(features.coding.enabled ? 0 : 2, 4),
 );
@@ -51,10 +53,12 @@ const visibleNavs = computed(() =>
     : [...workspaceNavs.value, ...settingsNavs.value],
 );
 const allowedView = computed(() =>
-  platformMode.value
-    ? platformPermissions.value.managePlatform
-    : visibleNavs.value.some(([id]) => id === view.value) ||
-      /^(task|project)\//.test(view.value),
+  accountMode.value
+    ? true
+    : platformMode.value
+      ? platformPermissions.value.managePlatform
+      : visibleNavs.value.some(([id]) => id === view.value) ||
+        /^(task|project)\//.test(view.value),
 );
 const companyRoles = [
   { value: "member", label: "普通成员" },
@@ -62,7 +66,8 @@ const companyRoles = [
 ];
 const user = ref<User>(),
   tenants = ref<Tenant[]>([]),
-  data = ref<Snapshot>(),
+  // An empty membership list is a completed load, even during the next poll.
+  data = ref<Snapshot | null>(),
   current = ref(sessionStorage.getItem("forge-tenant") || "");
 const defaultView = features.coding.enabled ? "tasks" : "spaces";
 const view = ref(normalizeRoute(location.hash.slice(1) || defaultView)),
@@ -74,10 +79,22 @@ const status = ref("正在读取企业数据…"),
   toast = ref("");
 let poll: ReturnType<typeof setInterval>,
   toastTimer: ReturnType<typeof setTimeout>;
+const needsTenants = computed(() => !!user.value && !accountMode.value);
+watch(needsTenants, (needed) => {
+  if (needed && !loading.value) void refresh();
+});
+const sessionError = ref("");
+const busy = computed(() =>
+  user.value ? needsTenants.value && loading.value : !sessionError.value,
+);
 const refreshVersion = ref(0);
 function refreshAll() {
+  if (!user.value) {
+    if (sessionError.value) void loadSession();
+    return;
+  }
   refreshVersion.value++;
-  void refresh();
+  if (!accountMode.value) void refresh();
 }
 const manage = computed(() => !!data.value?.permissions.manageMembers);
 const tenant = computed(() => data.value?.tenant);
@@ -90,7 +107,9 @@ const coding = computed(() =>
 );
 const heading = computed(
   () =>
-    navs.find((n) => n[0] === view.value)?.[1] ||
+    (accountMode.value
+      ? "API 密钥"
+      : navs.find((n) => n[0] === view.value)?.[1]) ||
     (view.value.startsWith("task/")
       ? "任务详情"
       : view.value.startsWith("project/")
@@ -129,7 +148,7 @@ async function refresh() {
     }
     const snapshot = current.value
       ? await api<Snapshot>("/api/v1/tenants/" + current.value)
-      : undefined;
+      : null;
     if (ticket !== refreshGeneration) return;
     data.value = snapshot;
     sessionStorage.setItem("forge-tenant", current.value);
@@ -138,7 +157,7 @@ async function refresh() {
     if (ticket !== refreshGeneration) return;
     data.value = undefined;
     status.value = message(e);
-    notify(message(e));
+    if (!accountMode.value) notify(message(e));
   } finally {
     if (ticket === refreshGeneration) loading.value = false;
   }
@@ -172,7 +191,9 @@ async function enter(id: string) {
 function hashChanged() {
   const next = normalizeRoute(location.hash.slice(1));
   view.value =
-    navs.some((n) => n[0] === next) || /^(task|project)\//.test(next)
+    next === "account/credentials" ||
+    navs.some((n) => n[0] === next) ||
+    /^(task|project)\//.test(next)
       ? next
       : defaultView;
   query.value = "";
@@ -344,9 +365,8 @@ async function logout() {
     notify(message(e));
   }
 }
-onMounted(async () => {
-  hashChanged();
-  window.addEventListener("hashchange", hashChanged);
+async function loadSession() {
+  sessionError.value = "";
   try {
     const info = await api<{
       user: User;
@@ -356,13 +376,17 @@ onMounted(async () => {
     user.value = info.user;
     platformPermissions.value = info.permissions;
     setCSRF(info.csrf_token);
-    await refresh();
   } catch (e) {
-    status.value = message(e);
+    sessionError.value = message(e);
   }
+}
+onMounted(() => {
+  hashChanged();
+  window.addEventListener("hashchange", hashChanged);
+  void loadSession();
   poll = setInterval(() => {
     if (
-      user.value &&
+      needsTenants.value &&
       !loading.value &&
       !document.hidden &&
       !dialog.value &&
@@ -435,7 +459,7 @@ const actionNames: Record<string, string> = {
     aria-label="管理导航"
   >
     <div class="brand"><span class="mark" aria-hidden="true">F</span>Forge</div>
-    <template v-if="!platformMode"
+    <template v-if="!platformMode && !accountMode"
       ><label class="switch-label" for="tenant-switch">当前租户</label
       ><select
         id="tenant-switch"
@@ -483,6 +507,15 @@ const actionNames: Record<string, string> = {
       </template>
     </nav>
     <div class="side-bottom">
+      <button
+        v-if="user && !demo"
+        class="nav"
+        :class="{ active: accountMode }"
+        :aria-current="accountMode ? 'page' : undefined"
+        @click="navigate('account/credentials')"
+      >
+        API 密钥
+      </button>
       <button
         v-if="platformPermissions.managePlatform && !platformMode"
         class="nav platform-entry"
@@ -532,7 +565,14 @@ const actionNames: Record<string, string> = {
           ☰
         </button>
         <div class="breadcrumb">
-          {{ platformMode ? "平台管理" : tenant?.name || "工作区" }} /
+          {{
+            accountMode
+              ? "账号"
+              : platformMode
+                ? "平台管理"
+                : tenant?.name || "工作区"
+          }}
+          /
           <strong id="crumb">{{ heading }}</strong>
         </div>
       </div>
@@ -540,7 +580,7 @@ const actionNames: Record<string, string> = {
         <button
           id="refresh"
           class="btn small"
-          :disabled="loading"
+          :disabled="busy"
           @click="refreshAll"
         >
           刷新数据
@@ -561,15 +601,14 @@ const actionNames: Record<string, string> = {
         </select></label
       ><button class="btn small" @click="resetDemo">重置演示</button>
     </div>
-    <div id="status" class="status-banner" role="status">{{ status }}</div>
-    <main
-      id="main"
-      ref="main"
-      class="content"
-      tabindex="-1"
-      :aria-busy="loading"
-    >
-      <div v-if="!coding && !platformMode && allowedView" class="heading">
+    <div v-if="needsTenants" id="status" class="status-banner" role="status">
+      {{ status }}
+    </div>
+    <main id="main" ref="main" class="content" tabindex="-1" :aria-busy="busy">
+      <div
+        v-if="!accountMode && !coding && !platformMode && allowedView"
+        class="heading"
+      >
         <div>
           <h1>{{ heading }}</h1>
           <p class="subtitle">
@@ -589,15 +628,37 @@ const actionNames: Record<string, string> = {
         </button>
       </div>
       <div
-        v-if="!platformMode && tenant?.status === 'suspended'"
+        v-if="!accountMode && !platformMode && tenant?.status === 'suspended'"
         class="notice danger"
       >
         企业已停用，平台访问资格已撤销；GitLab 撤权结果见同步记录。
       </div>
-      <div v-if="!allowedView" class="empty">
+      <div v-if="!user" class="empty">
+        <template v-if="sessionError">
+          <p class="form-error" role="alert">
+            账号信息加载失败，{{ sessionError }}
+          </p>
+          <button class="btn" @click="loadSession">重试</button>
+        </template>
+        <p v-else role="status">正在加载账号信息…</p>
+      </div>
+      <div
+        v-else-if="
+          needsTenants && !platformMode && loading && data === undefined
+        "
+        class="empty"
+      >
+        正在读取企业数据…
+      </div>
+      <div v-else-if="!allowedView" class="empty">
         <h2>你没有此页面的访问权限</h2>
         <button class="btn" @click="navigate(defaultView)">返回工作台</button>
       </div>
+      <CredentialsView
+        v-else-if="accountMode"
+        :key="user.id"
+        :refresh-version="refreshVersion"
+      />
       <PlatformView
         v-else-if="platformMode"
         :view="view"
