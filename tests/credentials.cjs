@@ -37,20 +37,29 @@ const base = process.env.CREDENTIALS_TEST_URL || "http://127.0.0.1:18483";
       failCreate = false,
       failDelete = false;
     let releasePost, releaseDelete;
+    let session,
+      tenantRequests = 0,
+      pendingTenants;
     await page.route("**/api/**", async (route) => {
       const req = route.request(),
         p = new URL(req.url()).pathname,
         method = req.method();
       let result = {},
         status = 200;
-      if (p === "/api/v1/me")
-        result = {
-          user: { id: "u", name: "Fixture user" },
-          csrf_token: "fixture-csrf",
-          permissions: { managePlatform: false },
-        };
-      else if (p === "/api/v1/tenants") result = { items: [] };
-      else if (p.startsWith("/api/v1/credentials")) {
+      if (p === "/api/v1/me") {
+        if (session) status = await session.promise;
+        if (status === 503) result = { error: { message: "会话服务暂不可用" } };
+        else
+          result = {
+            user: { id: "u", name: "Fixture user" },
+            csrf_token: "fixture-csrf",
+            permissions: { managePlatform: false },
+          };
+      } else if (p === "/api/v1/tenants") {
+        tenantRequests++;
+        if (pendingTenants) await pendingTenants.promise;
+        result = { items: [] };
+      } else if (p.startsWith("/api/v1/credentials")) {
         const headers = await req.allHeaders();
         assert.equal(headers.authorization, undefined);
         assert.equal(headers["idempotency-key"], undefined);
@@ -130,12 +139,64 @@ const base = process.env.CREDENTIALS_TEST_URL || "http://127.0.0.1:18483";
         .locator("#modal-form")
         .evaluate((form) => form.requestSubmit());
     }
-    await page.goto(base);
-    await page.getByText("尚未加入企业", { exact: true }).waitFor();
+    const noTenant = page.getByText("尚未加入企业", { exact: true });
+    const noKeys = page.getByText("尚无 API 密钥", { exact: true });
+    const main = page.locator("#main");
+    for (const reload of [false, true]) {
+      session = Promise.withResolvers();
+      const requested = page.waitForRequest("**/api/v1/me");
+      if (reload) await page.reload();
+      else await page.goto(base + "/#account/credentials");
+      await requested;
+      assert.equal(await noTenant.count(), 0);
+      assert.match(await main.innerText(), /正在加载账号信息/);
+      assert.equal(await main.getAttribute("aria-busy"), "true");
+      session.resolve(reload ? 503 : 200);
+      session = undefined;
+      if (reload) {
+        await main
+          .getByRole("alert")
+          .filter({ hasText: "会话服务暂不可用" })
+          .waitFor();
+        assert.equal(await noTenant.count(), 0);
+        await button("重试").click();
+      }
+      await noKeys.waitFor();
+      assert.equal(tenantRequests, 0);
+    }
+
+    // Leave an unrelated workspace request pending while refreshing API keys.
+    pendingTenants = Promise.withResolvers();
+    await Promise.all([
+      page.waitForRequest("**/api/v1/tenants", { timeout: 2500 }),
+      button("我的任务").click(),
+    ]);
+    assert.equal(await button("刷新数据").isDisabled(), true);
+    assert.equal(await noTenant.count(), 0);
     await button("API 密钥").click();
-    await page.getByText("尚无 API 密钥", { exact: true }).waitFor();
-    await page.reload();
-    await page.getByText("尚无 API 密钥", { exact: true }).waitFor();
+    await noKeys.waitFor();
+    assert.equal(await button("刷新数据").isEnabled(), true);
+    assert.equal(await main.getAttribute("aria-busy"), "false");
+    await Promise.all([
+      page.waitForResponse("**/api/v1/credentials"),
+      button("刷新数据").click(),
+    ]);
+    assert.equal(tenantRequests, 1);
+    await button("我的任务").click();
+    pendingTenants.resolve();
+    pendingTenants = undefined;
+    await noTenant.waitFor();
+    assert.equal(tenantRequests, 1);
+    pendingTenants = Promise.withResolvers();
+    await Promise.all([
+      page.waitForRequest("**/api/v1/tenants"),
+      button("刷新数据").click(),
+    ]);
+    assert.equal(await noTenant.isVisible(), true);
+    pendingTenants.resolve();
+    pendingTenants = undefined;
+    await button("API 密钥").click();
+    await noKeys.waitFor();
     await startCreate("脚本调用");
     await submitCreate();
     assert.equal(posts, 1);
@@ -269,7 +330,7 @@ const base = process.env.CREDENTIALS_TEST_URL || "http://127.0.0.1:18483";
     );
     assert.deepEqual(errors, []);
     console.log(
-      "PASS credentials: account navigation, cookie/CSRF, expiry, one-time display/copy/cleanup, metadata, revoke, failures, duplicate prevention, mobile layout (HTTP fixtures)",
+      "PASS credentials: session loading/retry, independent refresh, account navigation, cookie/CSRF, expiry, one-time display/copy/cleanup, metadata, revoke, failures, duplicate prevention, mobile layout (HTTP fixtures)",
     );
   } finally {
     await browser.close();

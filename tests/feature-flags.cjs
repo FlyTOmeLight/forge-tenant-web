@@ -32,7 +32,12 @@ const base = process.env.FEATURE_TEST_URL || "http://127.0.0.1:18493";
               csrf_token: "fixture",
               permissions: { managePlatform: true },
             };
-          else if (path === "/api/v1/tenants") data = { items: [tenant] };
+          else if (path === "/api/v1/credentials") data = { items: [] };
+          else if (
+            path === "/api/v1/platform/tenants" ||
+            path === "/api/v1/tenants"
+          )
+            data = { items: [tenant] };
           else if (path === "/api/v1/tenants/t")
             data = {
               tenant,
@@ -142,12 +147,38 @@ const base = process.env.FEATURE_TEST_URL || "http://127.0.0.1:18493";
             false,
           );
         }
+        const keys = page.getByRole("button", {
+          name: "API 密钥",
+          exact: true,
+        });
+        const emptyKeys = page.getByText("尚无 API 密钥", { exact: true });
+        await keys.click();
+        await emptyKeys.waitFor();
+        assert.equal(new URL(page.url()).hash, "#account/credentials");
+        await page.reload();
+        await emptyKeys.waitFor();
+        assert.equal(await keys.getAttribute("aria-current"), "page");
+        // Both transitions must load memberships before the five-second poll.
+        await page.evaluate(() => {
+          location.hash = "spaces";
+        });
+        await page
+          .getByText("Tenant project", { exact: true })
+          .waitFor({ timeout: 2500 });
+        await keys.click();
+        await emptyKeys.waitFor();
+        await page.reload();
+        await emptyKeys.waitFor();
+        await page.getByRole("button", { name: "平台管理 ↗" }).click();
+        await page
+          .getByRole("button", { name: "进入工作区" })
+          .waitFor({ timeout: 2500 });
         assert.deepEqual(errors, []);
         await page.close();
       }
     }
     console.log(
-      "deployment-only feature fixtures passed (all four config combinations; baseline has no Agent UI)",
+      "deployment-only feature fixtures passed (all four config combinations; credentials, workspace and platform navigation; baseline has no Agent UI)",
     );
   } finally {
     await browser.close();
